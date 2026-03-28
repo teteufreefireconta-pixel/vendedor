@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TH SYSTEM - Painel de Vendedor V3.8</title>
+    <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-app.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-database.js"></script>
+    <style>
+        :root { --neon: #00ff88; --bg: #0a0a0a; --card: #161616; --blue: #00bcff; --red: #ff4444; --purple: #a020f0; }
+        body { font-family: 'Segoe UI', sans-serif; background: var(--bg); color: white; padding: 20px; display: flex; justify-content: center; }
+        .container { width: 100%; max-width: 800px; background: var(--card); padding: 25px; border-radius: 15px; border: 1px solid #333; box-sizing: border-box; }
+        input { background: #222; border: 1px solid #444; color: white; padding: 12px; border-radius: 8px; margin: 5px 0; width: 100%; box-sizing: border-box; }
+        button { background: var(--neon); color: black; border: none; padding: 12px; border-radius: 8px; font-weight: bold; cursor: pointer; width: 100%; margin-top: 10px; transition: 0.3s; }
+        button:disabled { background: #444 !important; opacity: 0.5; cursor: not-allowed; }
+        
+        .saldo-card { background: #1a1a1a; border: 1px solid var(--neon); padding: 15px; border-radius: 10px; text-align: center; margin-bottom: 20px; }
+        .user-card { background: #222; padding: 15px; border-radius: 10px; margin-top: 10px; display: flex; justify-content: space-between; align-items: center; border-left: 5px solid var(--neon); }
+        
+        .online-dot { width: 10px; height: 10px; background: #00ff00; border-radius: 50%; display: inline-block; margin-right: 5px; box-shadow: 0 0 5px #00ff00; }
+        .offline-dot { width: 10px; height: 10px; background: #555; border-radius: 50%; display: inline-block; margin-right: 5px; }
+        
+        .btn-action { width: auto; padding: 6px 12px; font-size: 11px; color: white; border-radius: 5px; border: none; cursor: pointer; margin-left: 5px; font-weight: bold; }
+        h3 { border-bottom: 1px solid #333; padding-bottom: 10px; color: var(--blue); }
+    </style>
+</head>
+<body>
+
+<div id="login-screen" class="container">
+    <h1 style="color: var(--neon); text-align: center;">TH SYSTEM</h1>
+    <p style="text-align:center; color: #aaa;">Acesso Revendedor</p>
+    <input type="text" id="u-login" placeholder="Seu Usuário">
+    <input type="password" id="u-pass" placeholder="Sua Senha">
+    <button onclick="login()">ENTRAR NO PAINEL</button>
+</div>
+
+<div id="admin-screen" class="container" style="display:none;">
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
+        <h2 id="msg-boas-vindas" style="margin:0;">Vendedor</h2>
+        <button onclick="location.reload()" style="width:auto; background:var(--red); color:white; padding: 5px 15px;">Sair</button>
+    </div>
+
+    <div class="saldo-card">
+        <span style="color: #aaa; font-size: 14px;">SEUS CRÉDITOS</span><br>
+        <b id="saldo-txt" style="font-size: 32px; color: var(--neon);">0</b>
+    </div>
+
+    <div style="background: #1e1e1e; padding: 15px; border-radius: 10px;">
+        <h3>🔑 Gerar Key de Acesso</h3>
+        <div style="display: flex; gap: 10px;">
+            <input type="text" id="input-key" placeholder="Clique em GERAR" readonly style="color: var(--neon); font-weight: bold;">
+            <button onclick="gerarCodigoRandom()" style="background: var(--blue); color: white; width: auto; padding: 0 20px;">GERAR</button>
+        </div>
+        <input type="number" id="input-dias" placeholder="Quantidade de Dias">
+        <button id="btn-ativar" onclick="salvarKeyNoFirebase()">ATIVAR E DESCONTAR CRÉDITO</button>
+    </div>
+
+    <div style="margin-top: 30px;">
+        <h3>📋 Minhas Keys Ativas</h3>
+        <div id="container-lista-keys"></div>
+    </div>
+</div>
+
+<script>
+    const firebaseConfig = { databaseURL: "https://th-system-database-default-rtdb.firebaseio.com/" };
+    firebase.initializeApp(firebaseConfig);
+    const db = firebase.database();
+
+    let VENDEDOR_ATUAL = "";
+
+    async function login() {
+        const user = document.getElementById('u-login').value;
+        const pass = document.getElementById('u-pass').value;
+        if(!user || !pass) return alert("Preencha os campos!");
+
+        const snap = await db.ref('usuarios/' + user).once('value');
+        if (snap.exists() && snap.val().senha === pass) {
+            VENDEDOR_ATUAL = user;
+            document.getElementById('login-screen').style.display = 'none';
+            document.getElementById('admin-screen').style.display = 'block';
+            document.getElementById('msg-boas-vindas').innerText = "Olá, " + user;
+            
+            iniciarSincronizacao();
+            iniciarHeartbeat(); // Ativa o sinal de online para o Dono ver
+        } else {
+            alert("Login Inválido!");
+        }
+    }
+
+    // --- FUNÇÃO DE STATUS ONLINE (Para o Dono ver) ---
+    function iniciarHeartbeat() {
+        function updateStatus() {
+            if(VENDEDOR_ATUAL) {
+                db.ref('usuarios/' + VENDEDOR_ATUAL).update({ lastOnline: Date.now() });
+            }
+        }
+        updateStatus(); 
+        setInterval(updateStatus, 30000); // Avisa que está online a cada 30 segundos
+    }
+
+    function iniciarSincronizacao() {
+        // Sincronizar Créditos
+        db.ref('usuarios/' + VENDEDOR_ATUAL + '/creditos').on('value', snap => {
+            const saldo = snap.val() || 0;
+            document.getElementById('saldo-txt').innerText = saldo;
+            document.getElementById('btn-ativar').disabled = (saldo <= 0);
+            if(saldo <= 0) document.getElementById('btn-ativar').innerText = "SEM CRÉDITOS";
+            else document.getElementById('btn-ativar').innerText = "ATIVAR CLIENTE (-1 CRÉDITO)";
+        });
+
+        // Sincronizar Keys
+        db.ref('whitelist/' + VENDEDOR_ATUAL).on('value', snap => {
+            const container = document.getElementById('container-lista-keys');
+            container.innerHTML = "";
+            snap.forEach(child => {
+                const k = child.val();
+                const isOn = (Date.now() - (k.lastHeartbeat || 0)) / 1000 < 60;
+                container.innerHTML += `
+                    <div class="user-card" style="border-left-color: ${isOn ? 'var(--neon)' : '#555'}">
+                        <div>
+                            <span class="${isOn ? 'online-dot' : 'offline-dot'}"></span>
+                            <b>${child.key}</b> <small>(${isOn ? 'JOGANDO' : 'OFFLINE'})</small><br>
+                            <small>${k.dias} dias | Status: ${k.status || 'Ativo'}</small>
+                        </div>
+                        <div>
+                            <button class="btn-action" style="background:var(--purple);" onclick="resetHWID('${child.key}')">RESET</button>
+                            <button class="btn-action" style="background:var(--red);" onclick="deletarKey('${child.key}')">🗑️</button>
+                        </div>
+                    </div>`;
+            });
+        });
+    }
+
+    function gerarCodigoRandom() {
+        const letras = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        let codigo = "TH-";
+        for (let i = 0; i < 8; i++) codigo += letras.charAt(Math.floor(Math.random() * letras.length));
+        document.getElementById('input-key').value = codigo;
+    }
+
+    async function salvarKeyNoFirebase() {
+        const key = document.getElementById('input-key').value;
+        const dias = document.getElementById('input-dias').value;
+        if(!key || !dias) return alert("Gere a key e defina os dias!");
+
+        const sSnap = await db.ref('usuarios/' + VENDEDOR_ATUAL + '/creditos').once('value');
+        const saldo = sSnap.val() || 0;
+
+        if(saldo > 0) {
+            await db.ref('usuarios/' + VENDEDOR_ATUAL).update({ creditos: saldo - 1 });
+            await db.ref('whitelist/' + VENDEDOR_ATUAL + '/' + key).set({
+                dias: dias, status: "ativo", lastHeartbeat: 0, hwid: null
+            });
+            alert("Key Gerada! -1 Crédito.");
+            document.getElementById('input-key').value = "";
+        } else {
+            alert("Saldo insuficiente!");
+        }
+    }
+
+    function resetHWID(id) {
+        db.ref('whitelist/' + VENDEDOR_ATUAL + '/' + id).update({ hwid: null, ip: null });
+        alert("HWID Resetado!");
+    }
+
+    function deletarKey(id) {
+        if(confirm("Deseja apagar esta key?")) {
+            db.ref('whitelist/' + VENDEDOR_ATUAL + '/' + id).remove();
+        }
+    }
+</script>
+</body>
+</html>
